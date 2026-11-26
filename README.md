@@ -87,7 +87,7 @@ Ai resume analyzer/
 
 This repository is pre-configured via [`vercel.json`](vercel.json) and [`api/index.py`](api/index.py) so you only need **one Vercel project** on a single domain (no separate backend host or cross-origin CORS setup required):
 
-1. Import your GitHub repo (`main` branch) into **Vercel** with the **Root Directory** left as `.` (repository root).
+1. Import your GitHub repo (`main` branch) into **Vercel** with the **Root Directory** left as `.` (repository root). Note: `vercel.json` sets `"framework": null` (`Other`) so Vercel serves `frontend/dist` from CDN alongside `/api/index.py` (do not set Framework Preset to `FastAPI` in Vercel Dashboard).
 2. Add these **Environment Variables** in Vercel Project Settings:
    - `NVIDIA_BASE_URL` = `https://integrate.api.nvidia.com/v1`
    - `NVIDIA_API_KEY` = *(your NVIDIA API key)*
