@@ -97,6 +97,7 @@ class BoundedLRUCache:
 
 analysis_cache = BoundedLRUCache(max_size=MAX_CACHE_SIZE)
 cover_letter_cache = BoundedLRUCache(max_size=MAX_CACHE_SIZE)
+resume_check_cache = BoundedLRUCache(max_size=MAX_CACHE_SIZE)
 
 # ------------------------------------------------------------------------------
 # 2. Rate Limiting Engine
@@ -283,6 +284,7 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
             404: "NOT_FOUND",
             413: "FILE_TOO_LARGE",
             415: "UNSUPPORTED_MEDIA_TYPE",
+            422: "NOT_A_RESUME",
             429: "RATE_LIMIT_EXCEEDED",
             500: "INTERNAL_SERVER_ERROR",
             502: "AI_PROVIDER_ERROR",
@@ -319,7 +321,7 @@ async def read_upload_bounded(file: UploadFile, max_bytes: int = MAX_FILE_SIZE) 
         if total > max_bytes:
             raise HTTPException(
                 status_code=413,
-                detail={"error": "File size exceeds 5MB limit.", "code": "FILE_TOO_LARGE"},
+                detail={"error": "File size exceeds 4MB limit.", "code": "FILE_TOO_LARGE"},
             )
         chunks.append(chunk)
     return b"".join(chunks)
@@ -593,6 +595,198 @@ def compute_ats_checks(resume_text: str, filename: str, mime_type: str) -> dict[
         "file_format": "PDF" if mime_type == "application/pdf" else "DOCX",
         "file_name": filename,
     }
+
+
+RESUME_SECTION_PATTERNS = [
+    r"\b(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|work\s+history|career\s+history)\b",
+    r"\b(?:education|academic\s+background|academics|qualifications)\b",
+    r"\b(?:technical\s+skills|core\s+competencies|skills|tech\s+stack|technologies)\b",
+    r"\b(?:projects|key\s+projects|personal\s+projects|portfolio)\b",
+    r"\b(?:professional\s+summary|career\s+summary|summary|profile|objective|about\s+me)\b",
+    r"\b(?:certifications?|licenses?|internships?|publications?|achievements?|awards?|honors?|languages?|coursework)\b",
+]
+
+NON_RESUME_DOC_PATTERNS: list[tuple[str, str, int]] = [
+    (
+        "an invoice or billing receipt",
+        r"\b(?:invoice\s*(?:no|number|#)|tax\s+invoice|bill\s+to|ship\s+to|subtotal|grand\s+total|amount\s+due|payment\s+due|unit\s+price|purchase\s+order|gstin)\b",
+        2,
+    ),
+    (
+        "a financial or bank statement",
+        r"\b(?:bank\s+statement|account\s+statement|opening\s+balance|closing\s+balance|available\s+balance|transaction\s+history|ifsc\s+code|routing\s+number|iban|statement\s+period)\b",
+        2,
+    ),
+    (
+        "a travel ticket or boarding pass",
+        r"\b(?:boarding\s+pass|passenger\s+name|pnr(?:\s+number)?|e-?ticket|flight\s*(?:no|number)|seat\s*(?:no|number)|departure\s+time|arrival\s+time)\b",
+        2,
+    ),
+    (
+        "an academic paper, exam, or study document",
+        r"\b(?:max(?:imum)?\.?\s*marks|question\s*(?:no\.?|#)?\s*1|multiple\s+choice|table\s+of\s+contents|chapter\s+\d+|bibliography|theorem|office\s+hours|course\s+syllabus|midterm\s+exam)\b",
+        2,
+    ),
+    (
+        "a legal agreement, tax form, or identity document",
+        r"\b(?:whereas|hereinafter|witnesseth|indemnify|governing\s+law|jurisdiction|non-disclosure\s+agreement|tax\s+return|form\s+1040|passport\s*(?:no|number))\b",
+        2,
+    ),
+    (
+        "a medical record or prescription",
+        r"\b(?:patient\s+name|diagnosis|prescription|dosage|chief\s+complaint|medical\s+record|clinical\s+notes)\b",
+        2,
+    ),
+    (
+        "a job description or hiring posting",
+        r"\b(?:we\s+are\s+(?:seeking|hiring|looking\s+for)|about\s+the\s+role|job\s+description|what\s+you['’]?ll\s+do|required\s+qualifications|preferred\s+qualifications|equal\s+opportunity\s+employer|salary\s+range|how\s+to\s+apply)\b",
+        2,
+    ),
+]
+
+
+def assess_resume_document(text: str) -> dict[str, Any]:
+    """Deterministically score whether extracted document text represents a resume/CV."""
+    lower_text = text.lower()
+    words = re.findall(r"\b\w+\b", lower_text)
+    word_count = len(words)
+
+    section_hits = sum(1 for pat in RESUME_SECTION_PATTERNS if re.search(pat, lower_text))
+    has_email = bool(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text))
+    has_phone = bool(re.search(r"(?:\+?\d[\d\s\-().]{7,}\d)", text))
+    has_links = bool(
+        re.search(r"(?:https?://|linkedin\.com/in/|github\.com/|gitlab\.com/)", text, re.IGNORECASE)
+    )
+    has_date_range = bool(
+        re.search(
+            r"(?:(?:19|20)\d{2}\s*[-–—to]+\s*(?:(?:19|20)\d{2}|present|current|ongoing)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?:19|20)\d{2})",
+            lower_text,
+        )
+    )
+    has_degree = bool(
+        re.search(
+            r"\b(?:bachelor|master|ph\.?d|mba|b\.?tech|m\.?tech|b\.?sc|m\.?sc|b\.?e|university|college|cgpa|gpa|diploma)\b",
+            lower_text,
+        )
+    )
+    has_role = bool(
+        re.search(
+            r"\b(?:engineer|developer|programmer|architect|analyst|manager|director|designer|consultant|intern|scientist|researcher|administrator|coordinator|specialist|lead)\b",
+            lower_text,
+        )
+    )
+    action_hits = len(set(words) & ACTION_VERBS)
+
+    resume_score = (
+        min(section_hits, 4) * 2
+        + (2 if has_email else 0)
+        + (1 if has_phone else 0)
+        + (1 if has_links else 0)
+        + (2 if has_date_range else 0)
+        + (1 if has_degree else 0)
+        + (1 if has_role else 0)
+        + (1 if action_hits >= 2 else 0)
+    )
+
+    is_cover_letter = (
+        bool(
+            re.search(
+                r"^\s*(?:dear\s+(?:hiring|recruiting|sir|madam|team|mr\.?|ms\.?)|to\s+whom\s+it\s+may\s+concern)",
+                lower_text,
+            )
+        )
+        and bool(re.search(r"\b(?:sincerely|yours\s+(?:truly|faithfully|sincerely)|best\s+regards)\b", lower_text))
+        and section_hits < 2
+    )
+
+    matched_non_resume: list[str] = []
+    if is_cover_letter:
+        matched_non_resume.append("a cover letter")
+    for label, pattern, min_matches in NON_RESUME_DOC_PATTERNS:
+        unique_matches = {m.lower() for m in re.findall(pattern, lower_text)}
+        if len(unique_matches) >= min_matches:
+            matched_non_resume.append(label)
+
+    return {
+        "word_count": word_count,
+        "resume_score": resume_score,
+        "section_hits": section_hits,
+        "non_resume_labels": matched_non_resume,
+    }
+
+
+async def _verify_resume_with_ai(text: str) -> Optional[bool]:
+    """Use the fast AI model only for ambiguous documents to distinguish resumes from non-resumes."""
+    if not NVIDIA_API_KEY:
+        return None
+    sample = trim_text(text, 2200)
+    cache_key = build_cache_key("resume_verify_v1", sample)
+    cached = resume_check_cache.get(cache_key)
+    if isinstance(cached, dict) and isinstance(cached.get("is_resume"), bool):
+        return cached["is_resume"]
+
+    prompt = (
+        "Classify whether the following extracted document text is a candidate Resume / Curriculum Vitae (CV) "
+        "or a non-resume document (such as an invoice, receipt, bank statement, cover letter, textbook, exam, "
+        "contract, ticket, article, or unrelated text).\n"
+        'Return ONLY valid JSON: {"is_resume": true or false, "document_type": "<short label>"}\n\n'
+        f"Document excerpt:\n{sample}"
+    )
+    try:
+        raw = await _run_llm_completion(
+            system_prompt="You are a strict document classifier. Return valid JSON only.",
+            user_prompt=prompt,
+            temperature=0.0,
+            max_tokens=80,
+            require_json=True,
+        )
+        parsed = _extract_json_object(raw) or {}
+        if isinstance(parsed.get("is_resume"), bool):
+            resume_check_cache.set(cache_key, {"is_resume": parsed["is_resume"]})
+            return parsed["is_resume"]
+    except Exception:
+        return None
+    return None
+
+
+async def ensure_document_is_resume(text: str, filename: str) -> None:
+    """Reject non-resume documents before charging rate-limit quota or running ATS scoring."""
+    assessment = assess_resume_document(text)
+    score = assessment["resume_score"]
+    non_resume = assessment["non_resume_labels"]
+
+    def _reject(reason: str) -> None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": (
+                    f"'{filename}' does not appear to be a valid resume or CV ({reason}). "
+                    "Please upload an actual resume in PDF or DOCX format."
+                ),
+                "code": "NOT_A_RESUME",
+            },
+        )
+
+    if non_resume and score < 6:
+        _reject(f"detected {non_resume[0]}")
+
+    if score <= 1:
+        _reject("missing standard resume sections, contact details, or career history")
+
+    # Clear, unambiguous resume
+    if score >= 4 and not non_resume:
+        return
+
+    # Ambiguous borderline document: verify cleanly via AI when configured
+    ai_verdict = await _verify_resume_with_ai(text)
+    if ai_verdict is False:
+        _reject(f"detected {non_resume[0]}" if non_resume else "document content is not a resume/CV")
+    elif ai_verdict is True:
+        return
+
+    # Offline/fallback when AI check unavailable
+    if non_resume or score < 3:
+        _reject(f"detected {non_resume[0]}" if non_resume else "insufficient resume structure")
 
 
 def normalize_text_list(value: Any) -> list[str]:
@@ -1117,6 +1311,7 @@ async def analyze_resume(
 
     safe_filename = sanitize_filename(file.filename or "resume.pdf")
     resume_text, mime_type = validate_and_extract_text(file_bytes, safe_filename)
+    await ensure_document_is_resume(resume_text, safe_filename)
     ats_checks = compute_ats_checks(resume_text=resume_text, filename=safe_filename, mime_type=mime_type)
 
     rate_key = _enforce_analysis_rate_limit(request, user)
@@ -1159,6 +1354,7 @@ async def generate_cover_letter(
 
     safe_filename = sanitize_filename(file.filename or "resume.pdf")
     resume_text, _ = validate_and_extract_text(file_bytes, safe_filename)
+    await ensure_document_is_resume(resume_text, safe_filename)
 
     rate_key = _enforce_analysis_rate_limit(request, user)
     try:
@@ -1204,6 +1400,8 @@ async def compare_resumes(
 
     text_a, mime_a = validate_and_extract_text(bytes_a, name_a)
     text_b, mime_b = validate_and_extract_text(bytes_b, name_b)
+    await ensure_document_is_resume(text_a, name_a)
+    await ensure_document_is_resume(text_b, name_b)
 
     checks_a = compute_ats_checks(text_a, name_a, mime_a)
     checks_b = compute_ats_checks(text_b, name_b, mime_b)

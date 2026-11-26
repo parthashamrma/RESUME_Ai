@@ -339,6 +339,88 @@ class TestResumeAnalyzerBackend(unittest.TestCase):
         self.assertEqual(res.status_code, 413)
         self.assertEqual(res.json()["code"], "FILE_TOO_LARGE")
 
+    def test_rejects_non_resume_documents_without_charging_quota(self):
+        # 1. Invoice DOCX should fail with 422 NOT_A_RESUME and consume zero rate-limit quota
+        invoice_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>TAX INVOICE #INV-2026-8841 | Bill To: Acme Corp | Ship To: Warehouse 4</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Subtotal: $1,200.00 | GSTIN: 27ABCDE1234F1Z5 | Grand Total: $1,416.00 | Payment Due: Dec 15, 2026</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        invoice_bytes = _build_docx_bytes(invoice_xml)
+        r_inv = self.client.post(
+            "/api/analyze",
+            files={"file": ("invoice.docx", invoice_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+            data={"job_description": "Seeking senior backend engineer with Python and FastAPI experience."},
+        )
+        self.assertEqual(r_inv.status_code, 422)
+        self.assertEqual(r_inv.json()["code"], "NOT_A_RESUME")
+        self.assertIn("invoice", r_inv.json()["error"].lower())
+        self.assertEqual(len(main.rate_limiter.requests), 0)
+
+        # 2. Random non-career article PDF should fail cleanly with 422 NOT_A_RESUME
+        essay_pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"
+        with patch.object(main.PyPDF2, "PdfReader") as mock_reader_cls:
+            mock_page = unittest.mock.MagicMock()
+            mock_page.extract_text.return_value = (
+                "Photosynthesis is the biochemical process by which plants convert sunlight, "
+                "water, and carbon dioxide into glucose and oxygen inside chloroplasts."
+            )
+            mock_reader = unittest.mock.MagicMock()
+            mock_reader.is_encrypted = False
+            mock_reader.pages = [mock_page]
+            mock_reader_cls.return_value = mock_reader
+
+            r_essay = self.client.post(
+                "/api/analyze",
+                files={"file": ("biology_notes.pdf", essay_pdf, "application/pdf")},
+                data={"job_description": "Seeking senior backend engineer with Python and FastAPI experience."},
+            )
+            self.assertEqual(r_essay.status_code, 422)
+            self.assertEqual(r_essay.json()["code"], "NOT_A_RESUME")
+
+        # 3. Cover letter uploaded instead of resume should be rejected cleanly on /generate-cover-letter & /compare too
+        cover_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Dear Hiring Manager, I am excited to express my strong interest in your engineering opening at Acme.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Thank you for your time and consideration regarding this opportunity. Sincerely, Alex Rivera.</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        cover_bytes = _build_docx_bytes(cover_xml)
+        r_cover = self.client.post(
+            "/api/generate-cover-letter",
+            files={"file": ("my_letter.docx", cover_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+            data={"job_description": "Seeking senior backend engineer with Python and FastAPI experience."},
+        )
+        self.assertEqual(r_cover.status_code, 422)
+        self.assertEqual(r_cover.json()["code"], "NOT_A_RESUME")
+
+        # 4. Borderline ambiguous document (e.g., has email so score=2) falls back to AI verifier when key configured
+        main.resume_check_cache._store.clear()
+        with patch.object(main.PyPDF2, "PdfReader") as mock_reader_cls, patch.object(
+            main, "NVIDIA_API_KEY", "test-api-key-mock"
+        ), patch.object(main, "_run_llm_completion", new_callable=AsyncMock) as mock_llm:
+            mock_page = unittest.mock.MagicMock()
+            mock_page.extract_text.return_value = (
+                "Contact jane@example.com for Q4 roadmap planning notes and weekly team meeting agenda."
+            )
+            mock_reader = unittest.mock.MagicMock()
+            mock_reader.is_encrypted = False
+            mock_reader.pages = [mock_page]
+            mock_reader_cls.return_value = mock_reader
+            mock_llm.return_value = json.dumps({"is_resume": False, "document_type": "meeting agenda"})
+
+            r_border = self.client.post(
+                "/api/analyze",
+                files={"file": ("agenda.pdf", essay_pdf, "application/pdf")},
+                data={"job_description": "Seeking senior backend engineer with Python and FastAPI experience."},
+            )
+            self.assertEqual(r_border.status_code, 422)
+            self.assertEqual(r_border.json()["code"], "NOT_A_RESUME")
+            mock_llm.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

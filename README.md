@@ -27,9 +27,10 @@ A full-stack AI-powered **Applicant Tracking System (ATS) resume analyzer, A/B c
 ## Security & Reliability Hardening
 
 - **Secrets Isolation:** `.env` files (`.env`, `frontend/.env`, `backend/.env`, `.env.*`), keys/certificates (`*.pem`, `*.key`, etc.), dependencies (`node_modules/`), virtual environments, and build outputs are excluded by `.gitignore`. Only sanitized `.env.example` templates are committed.
-- **Strict File & Payload Validation:**
+- **Strict File & Resume Verification:**
   - `5MB` request body limit middleware and `4MB` chunked upload reader (`4MB` combined cap on `/compare`) aligned safely inside Vercel's `4.5MB` serverless payload limit.
   - PDF magic-byte validation (`%PDF` within first 1024 bytes for UTF-8 BOM safety), encrypted PDF rejection, legacy `.doc` rejection (`415 LEGACY_DOC_UNSUPPORTED`), and DOCX ZIP-bomb / XML size guards with full table & header/footer extraction.
+  - **Resume vs. Non-Resume Validation (`422 NOT_A_RESUME`):** Screens uploaded PDF/DOCX documents using structural resume signals + non-resume patterns (invoices, bank statements, tickets, exams/papers, legal contracts, medical records, cover letters) with an AI fallback check for borderline documents — rejecting non-resumes before charging quota or running scoring.
 - **Non-Blocking Async AI Pipeline with Fallback:** `AsyncOpenAI` + `httpx.AsyncClient` with `max_retries=0`, 28s per-model timeout, automatic fallback model rotation (`FALLBACK_MODELS`), degraded-model deferral (`DEGRADED_NIM_MODELS`), bounded SHA-256 `BoundedLRUCache` (500 entries, deep-copy isolation), and quota refund on upstream `5xx` errors.
 - **Auth & Row-Level Security:** Short-lived hashed `token_cache` (SHA-256 keys, bounded to 1,000 entries), HTTP security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`), and PostgreSQL/Storage RLS policies scoping every record and file to `auth.uid() = user_id`.
 
