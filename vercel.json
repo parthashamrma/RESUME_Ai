@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "backend/main.py",
+      "use": "@vercel/python",
+      "config": {
+        "maxLambdaSize": "15mb"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "backend/main.py"
+    }
+  ],
+  "env": {
+    "NVIDIA_API_KEY": "@nvidia_api_key",
+    "NVIDIA_MODEL": "poolside/laguna-xs-2.1",
+    "FAST_MODEL": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1"
+  }
+}

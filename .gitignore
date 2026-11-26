@@ -1,0 +1,79 @@
+# ==============================================================================
+# Environment Secrets & Credentials (NEVER commit local keys or .env files)
+# ==============================================================================
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+secrets.*
+credentials*.json
+service-account*.json
+*.secret
+*.sqlite
+*.db
+
+# ==============================================================================
+# Dependencies & Virtual Environments
+# ==============================================================================
+node_modules/
+**/node_modules/
+backend/venv/
+backend/.venv/
+venv/
+.venv/
+env/
+ENV/
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+pip-wheel-metadata/
+
+# ==============================================================================
+# Build Outputs, Caches & Coverage Reports
+# ==============================================================================
+frontend/dist/
+frontend/dist-ssr/
+frontend/build/
+dist/
+build/
+coverage/
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.dmypy.json
+.vite/
+*.tsbuildinfo
+
+# ==============================================================================
+# Logs, Temporary Artifacts & IDE / OS Noise
+# ==============================================================================
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+tmp/
