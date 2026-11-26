@@ -68,7 +68,7 @@ MAX_DOCX_TOTAL_XML_BYTES = 25 * 1024 * 1024
 MIN_EXTRACTED_TEXT_CHARS = 50
 MAX_CACHE_SIZE = 500
 MAX_TOKEN_CACHE_SIZE = 1000
-ANALYSIS_PROMPT_VERSION = "v3"
+ANALYSIS_PROMPT_VERSION = "v4"
 
 
 class BoundedLRUCache:
@@ -623,8 +623,18 @@ NON_RESUME_DOC_PATTERNS: list[tuple[str, str, int]] = [
         2,
     ),
     (
-        "an academic paper, exam, or study document",
-        r"\b(?:max(?:imum)?\.?\s*marks|question\s*(?:no\.?|#)?\s*1|multiple\s+choice|table\s+of\s+contents|chapter\s+\d+|bibliography|theorem|office\s+hours|course\s+syllabus|midterm\s+exam)\b",
+        "an academic report, thesis, exam, or study document",
+        r"\b(?:minor\s+project|major\s+project|mini\s+project|project\s+report|submitted\s+by|enrollment\s*(?:no|number)|roll\s*(?:no|number)|acknowledgement|problem\s+statement|literature\s+review|table\s+of\s+contents|chapter\s+\d+|bibliography|theorem|office\s+hours|course\s+syllabus|midterm\s+exam|max(?:imum)?\.?\s*marks|question\s*(?:no\.?|#)?\s*1|multiple\s+choice)\b",
+        2,
+    ),
+    (
+        "a certificate, marksheet, or academic transcript",
+        r"\b(?:this\s+is\s+to\s+certify|certificate\s+of|marksheet|grade\s+card|academic\s+transcript|bonafide|date\s+of\s+issue|subject\s+code|total\s+marks|sgpa|pass\s+status)\b",
+        2,
+    ),
+    (
+        "an offer, appointment, or HR employment letter",
+        r"\b(?:we\s+are\s+pleased\s+to\s+offer|offer\s+of\s+employment|offer\s+letter|joining\s+date|compensation\s+package|probation\s+period|terms\s+of\s+employment|authorized\s+signatory)\b",
         2,
     ),
     (
@@ -716,19 +726,20 @@ def assess_resume_document(text: str) -> dict[str, Any]:
 
 
 async def _verify_resume_with_ai(text: str) -> Optional[bool]:
-    """Use the fast AI model only for ambiguous documents to distinguish resumes from non-resumes."""
+    """Use fast AI classification for documents without unmistakable multi-section CV proof."""
     if not NVIDIA_API_KEY:
         return None
     sample = trim_text(text, 2200)
-    cache_key = build_cache_key("resume_verify_v1", sample)
+    cache_key = build_cache_key("resume_verify_v2", sample)
     cached = resume_check_cache.get(cache_key)
     if isinstance(cached, dict) and isinstance(cached.get("is_resume"), bool):
         return cached["is_resume"]
 
     prompt = (
-        "Classify whether the following extracted document text is a candidate Resume / Curriculum Vitae (CV) "
-        "or a non-resume document (such as an invoice, receipt, bank statement, cover letter, textbook, exam, "
-        "contract, ticket, article, or unrelated text).\n"
+        "Classify whether the following extracted document text is genuinely an individual candidate's Resume / Curriculum Vitae (CV) "
+        "(listing career summary, work experience/internships, education, or technical skills) OR a non-resume document.\n"
+        "Return is_resume=false for project reports, theses, assignments, certificates, marksheets, offer letters, invoices, receipts, "
+        "bank statements, cover letters, job descriptions/postings, textbooks, lecture notes, legal contracts, tickets, or random essays.\n"
         'Return ONLY valid JSON: {"is_resume": true or false, "document_type": "<short label>"}\n\n'
         f"Document excerpt:\n{sample}"
     )
@@ -739,6 +750,7 @@ async def _verify_resume_with_ai(text: str) -> Optional[bool]:
             temperature=0.0,
             max_tokens=80,
             require_json=True,
+            prefer_fast=True,
         )
         parsed = _extract_json_object(raw) or {}
         if isinstance(parsed.get("is_resume"), bool):
@@ -753,6 +765,8 @@ async def ensure_document_is_resume(text: str, filename: str) -> None:
     """Reject non-resume documents before charging rate-limit quota or running ATS scoring."""
     assessment = assess_resume_document(text)
     score = assessment["resume_score"]
+    section_hits = assessment["section_hits"]
+    word_count = assessment["word_count"]
     non_resume = assessment["non_resume_labels"]
 
     def _reject(reason: str) -> None:
@@ -767,26 +781,29 @@ async def ensure_document_is_resume(text: str, filename: str) -> None:
             },
         )
 
-    if non_resume and score < 6:
+    if word_count < 25:
+        _reject("document has too little career text to be a resume")
+
+    if non_resume and (score < 8 or section_hits < 2):
         _reject(f"detected {non_resume[0]}")
 
-    if score <= 1:
+    if section_hits == 0 and score < 5:
         _reject("missing standard resume sections, contact details, or career history")
 
-    # Clear, unambiguous resume
-    if score >= 4 and not non_resume:
+    # Fast path only when unmistakable multi-section resume structure exists with zero non-resume flags
+    if section_hits >= 2 and score >= 6 and word_count >= 40 and not non_resume:
         return
 
-    # Ambiguous borderline document: verify cleanly via AI when configured
+    # Ambiguous or single-section documents always go through strict AI document verification
     ai_verdict = await _verify_resume_with_ai(text)
     if ai_verdict is False:
         _reject(f"detected {non_resume[0]}" if non_resume else "document content is not a resume/CV")
     elif ai_verdict is True:
         return
 
-    # Offline/fallback when AI check unavailable
-    if non_resume or score < 3:
-        _reject(f"detected {non_resume[0]}" if non_resume else "insufficient resume structure")
+    # Offline/fallback guard when AI classifier unavailable
+    if non_resume or section_hits < 2 or score < 5:
+        _reject(f"detected {non_resume[0]}" if non_resume else "missing clear multi-section resume structure")
 
 
 def normalize_text_list(value: Any) -> list[str]:
@@ -854,11 +871,19 @@ def extract_message_text(message_content: Any) -> str:
     return str(message_content or "").strip()
 
 
-def _clamp_score(value: Any, fallback: int) -> int:
+def _clamp_score(value: Any, fallback: Optional[int]) -> Optional[int]:
+    if isinstance(value, bool):
+        return fallback
     try:
-        return max(0, min(100, int(round(float(value)))))
+        if isinstance(value, (int, float)):
+            return max(0, min(100, int(round(float(value)))))
+        if isinstance(value, str):
+            match = re.search(r"(-?\d+(?:\.\d+)?)", value.strip())
+            if match:
+                return max(0, min(100, int(round(float(match.group(1))))))
     except (TypeError, ValueError):
         return fallback
+    return fallback
 
 
 def _normalize_rewrites(value: Any) -> list[dict[str, str]]:
@@ -953,7 +978,72 @@ def _extract_json_object(raw_text: str) -> Optional[dict[str, Any]]:
             return None
 
 
-def clean_model_json(raw_text: str) -> dict[str, Any]:
+def _term_in_text(term: str, haystack: str) -> bool:
+    """Case-insensitive phrase/token verification handling punctuation tokens (C++, Node.js, REST APIs)."""
+    cleaned = term.strip().lower()
+    if not cleaned or not haystack:
+        return False
+    lower_hay = haystack.lower()
+    pattern = rf"(?<![a-z0-9_]){re.escape(cleaned)}(?![a-z0-9_])"
+    if re.search(pattern, lower_hay):
+        return True
+    tokens = [t for t in re.findall(r"[a-z0-9+#.]{2,}", cleaned) if t not in {"and", "the", "with", "for"}]
+    if len(tokens) >= 2:
+        matched_tokens = sum(
+            1 for tok in tokens if re.search(rf"(?<![a-z0-9_]){re.escape(tok)}(?![a-z0-9_])", lower_hay)
+        )
+        return matched_tokens >= len(tokens)
+    return False
+
+
+def ground_and_calibrate_analysis(
+    result: dict[str, Any],
+    resume_text: str,
+    job_description: str,
+) -> dict[str, Any]:
+    """Verify keywords against real resume/JD text and align ats_score with category breakdown."""
+    raw_matched = list(result.get("matched_keywords") or [])
+    raw_missing = list(result.get("missing_keywords") or [])
+
+    grounded_matched: list[str] = []
+    for kw in raw_matched:
+        if _term_in_text(kw, resume_text) and _term_in_text(kw, job_description):
+            grounded_matched.append(kw)
+
+    matched_keys = {k.lower() for k in grounded_matched}
+    grounded_missing: list[str] = []
+    for kw in raw_missing:
+        in_resume = _term_in_text(kw, resume_text)
+        in_jd = _term_in_text(kw, job_description)
+        if in_resume:
+            if in_jd and kw.lower() not in matched_keys:
+                grounded_matched.append(kw)
+                matched_keys.add(kw.lower())
+            continue
+        if kw.lower() not in matched_keys:
+            grounded_missing.append(kw)
+
+    result["matched_keywords"] = grounded_matched[:10]
+    result["missing_keywords"] = grounded_missing[:8]
+
+    bd = result.get("score_breakdown") or {}
+    kw_s = bd.get("keyword_match", result["ats_score"])
+    exp_s = bd.get("experience_relevance", result["ats_score"])
+    sk_s = bd.get("skills_alignment", result["ats_score"])
+    fmt_s = bd.get("formatting_impact", result["ats_score"])
+    weighted = round(0.35 * kw_s + 0.30 * exp_s + 0.25 * sk_s + 0.10 * fmt_s)
+
+    ats_score = result["ats_score"]
+    if not grounded_matched and kw_s <= 15 and exp_s <= 20 and ats_score > 30:
+        ats_score = weighted
+    elif abs(ats_score - weighted) > 15:
+        ats_score = round(0.35 * ats_score + 0.65 * weighted)
+
+    result["ats_score"] = max(0, min(100, ats_score))
+    return result
+
+
+def clean_model_json(raw_text: str, reject_invalid_resume: bool = False) -> dict[str, Any]:
     parsed = _extract_json_object(raw_text)
     if parsed is None:
         return {
@@ -974,22 +1064,55 @@ def clean_model_json(raw_text: str) -> dict[str, Any]:
             "interview_questions": [],
         }
 
-    ats_score = _clamp_score(parsed.get("ats_score"), 65)
+    if reject_invalid_resume and parsed.get("is_valid_resume") is False:
+        reason = str(parsed.get("non_resume_reason", "")).strip() or "content does not represent a candidate resume/CV"
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": f"Uploaded document does not appear to be a valid resume or CV ({reason}). Please upload an actual resume.",
+                "code": "NOT_A_RESUME",
+            },
+        )
+
+    raw_breakdown = parsed.get("score_breakdown")
+    if not isinstance(raw_breakdown, dict):
+        raw_breakdown = {}
+
+    parsed_ats = _clamp_score(parsed.get("ats_score"), None)
+    parsed_bd_vals = [
+        _clamp_score(raw_breakdown.get(k), None)
+        for k in ("keyword_match", "experience_relevance", "skills_alignment", "formatting_impact")
+    ]
+    valid_bd_vals = [v for v in parsed_bd_vals if v is not None]
+    default_score = (
+        parsed_ats
+        if parsed_ats is not None
+        else (round(sum(valid_bd_vals) / len(valid_bd_vals)) if valid_bd_vals else 50)
+    )
+
+    score_breakdown = {
+        "keyword_match": parsed_bd_vals[0] if parsed_bd_vals[0] is not None else default_score,
+        "experience_relevance": parsed_bd_vals[1] if parsed_bd_vals[1] is not None else default_score,
+        "skills_alignment": parsed_bd_vals[2] if parsed_bd_vals[2] is not None else default_score,
+        "formatting_impact": parsed_bd_vals[3] if parsed_bd_vals[3] is not None else default_score,
+    }
+
+    ats_score = (
+        parsed_ats
+        if parsed_ats is not None
+        else round(
+            0.35 * score_breakdown["keyword_match"]
+            + 0.30 * score_breakdown["experience_relevance"]
+            + 0.25 * score_breakdown["skills_alignment"]
+            + 0.10 * score_breakdown["formatting_impact"]
+        )
+    )
+
     summary = str(parsed.get("summary", "")).strip()
     if not summary:
         summary = "Resume evaluated against the target position specifications."
 
     job_title_detected = str(parsed.get("job_title_detected", "")).strip()[:80] or "Target Position"
-
-    raw_breakdown = parsed.get("score_breakdown")
-    if not isinstance(raw_breakdown, dict):
-        raw_breakdown = {}
-    score_breakdown = {
-        "keyword_match": _clamp_score(raw_breakdown.get("keyword_match"), ats_score),
-        "experience_relevance": _clamp_score(raw_breakdown.get("experience_relevance"), ats_score),
-        "skills_alignment": _clamp_score(raw_breakdown.get("skills_alignment"), ats_score),
-        "formatting_impact": _clamp_score(raw_breakdown.get("formatting_impact"), min(100, ats_score + 5)),
-    }
 
     return {
         "ats_score": ats_score,
@@ -1006,7 +1129,22 @@ def clean_model_json(raw_text: str) -> dict[str, Any]:
 
 
 def build_analysis_prompt(resume_text: str, job_description: str) -> str:
-    return f"""Analyze this resume against the job description for ATS compatibility. Return ONLY valid JSON with no markdown wrappers.
+    return f"""Evaluate this uploaded resume strictly against the Target Job Description for ATS compatibility. Return ONLY valid JSON with no markdown wrappers.
+
+First check document validity:
+- Set "is_valid_resume" to false ONLY if the uploaded text is NOT a candidate resume/CV (e.g., an invoice, bill, project report, certificate, marksheet, offer letter, book chapter, legal contract, or job posting); set "non_resume_reason" to a short description. Otherwise set "is_valid_resume" to true.
+
+Strict 0-100 Scoring Rubric (ALL score fields MUST be integers from 0 to 100 — never use 0-5 or 0-20 scales):
+- 88-100: Exceptional fit — covers >=85% of required stack, seniority/years, and strong quantified achievements.
+- 70-87: Good fit — covers core technologies and relevant domain, missing 1-3 secondary skills or depth.
+- 45-69: Partial/adjacent fit — related role or partial tool overlap, missing several critical JD requirements.
+- 20-44: Weak fit — large skill/experience gap with minimal direct overlap.
+- 0-19: Wrong domain — completely unrelated field/profession (e.g., healthcare/sales resume vs. backend engineering JD).
+
+Evidence & Grounding Rules:
+- "matched_keywords": ONLY skills/keywords explicitly present in BOTH the Resume AND the Job Description (return [] if none match; never put unrelated resume skills here).
+- "missing_keywords": ONLY important JD requirements that are truly ABSENT from the Resume.
+- Reference concrete roles, tools, companies, and metrics from THIS candidate's resume in "summary", "strengths", "improvement_tips", and "rewrite_suggestions".
 
 Resume:
 {resume_text}
@@ -1016,30 +1154,32 @@ Job Description:
 
 Return valid JSON matching this exact structure (include 2-3 rewrite_suggestions and 3-4 interview_questions):
 {{
-  "ats_score": 0-100,
+  "is_valid_resume": true,
+  "non_resume_reason": "",
+  "ats_score": "<integer 0-100>",
   "job_title_detected": "Target role title",
-  "summary": "2 concise sentences summarizing fit and primary gap.",
+  "summary": "2 concise sentences citing specific strengths and gaps from this resume.",
   "score_breakdown": {{
-    "keyword_match": 0-100,
-    "experience_relevance": 0-100,
-    "skills_alignment": 0-100,
-    "formatting_impact": 0-100
+    "keyword_match": "<integer 0-100>",
+    "experience_relevance": "<integer 0-100>",
+    "skills_alignment": "<integer 0-100>",
+    "formatting_impact": "<integer 0-100>"
   }},
-  "matched_keywords": ["4-8 exact JD keywords/skills found in resume"],
-  "missing_keywords": ["3-8 important JD skills/keywords absent from resume"],
-  "strengths": ["3-5 specific candidate strengths matching the JD"],
+  "matched_keywords": ["Exact skills found in BOTH Resume and JD"],
+  "missing_keywords": ["Important JD skills absent from Resume"],
+  "strengths": ["3-5 specific candidate strengths matching the JD with real resume evidence"],
   "improvement_tips": ["3-5 actionable items formatted as 'Topic: Specific action to take'"],
   "rewrite_suggestions": [
     {{
       "section": "Experience or Summary",
-      "before": "Weak or generic phrase from the resume",
+      "before": "Actual weak/generic bullet from the resume",
       "after": "Stronger ATS-optimized bullet using action verb + metrics + JD keywords",
       "reason": "Brief explanation why this improves ATS fit"
     }}
   ],
   "interview_questions": [
     {{
-      "question": "Likely technical or behavioral interview question based on JD & resume gaps",
+      "question": "Targeted technical or behavioral question based on JD & resume gaps",
       "focus": "Short skill/topic label",
       "tip": "How the candidate should frame their answer"
     }}
@@ -1067,6 +1207,7 @@ async def _run_llm_completion(
     temperature: float = 0.2,
     max_tokens: int = 2500,
     require_json: bool = True,
+    prefer_fast: bool = False,
 ) -> str:
     if not NVIDIA_API_KEY:
         raise HTTPException(
@@ -1077,7 +1218,8 @@ async def _run_llm_completion(
             },
         )
 
-    raw_candidates = dedupe_preserve_order([FAST_MODEL, NVIDIA_MODEL, *FALLBACK_MODELS])
+    ordered = [FAST_MODEL, NVIDIA_MODEL, *FALLBACK_MODELS] if prefer_fast else [NVIDIA_MODEL, FAST_MODEL, *FALLBACK_MODELS]
+    raw_candidates = dedupe_preserve_order(ordered)
     if "integrate.api.nvidia.com" in NVIDIA_BASE_URL:
         preferred = [m for m in raw_candidates if m not in DEGRADED_NIM_MODELS]
         deferred = [m for m in raw_candidates if m in DEGRADED_NIM_MODELS]
@@ -1160,7 +1302,12 @@ async def analyze_with_model(resume_text: str, job_description: str) -> dict[str
         max_tokens=3072,
         require_json=True,
     )
-    cleaned_response = clean_model_json(message)
+    cleaned_response = clean_model_json(message, reject_invalid_resume=True)
+    cleaned_response = ground_and_calibrate_analysis(
+        cleaned_response,
+        resume_text=trimmed_resume,
+        job_description=trimmed_job_description,
+    )
     analysis_cache.set(cache_key, cleaned_response)
     return copy.deepcopy(cleaned_response)
 
@@ -1318,7 +1465,7 @@ async def analyze_resume(
     try:
         analysis_result = await analyze_with_model(resume_text=resume_text, job_description=clean_jd)
     except HTTPException as exc:
-        if exc.status_code >= 500:
+        if exc.status_code >= 500 or exc.status_code == 422:
             rate_limiter.refund(rate_key)
         raise
 
@@ -1413,7 +1560,7 @@ async def compare_resumes(
             analyze_with_model(text_b, clean_jd),
         )
     except HTTPException as exc:
-        if exc.status_code >= 500:
+        if exc.status_code >= 500 or exc.status_code == 422:
             rate_limiter.refund(rate_key)
         raise
 

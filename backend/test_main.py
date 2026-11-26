@@ -25,7 +25,8 @@ def _build_docx_bytes(document_xml: str, header_xml: str | None = None) -> bytes
 SAMPLE_DOCX_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p><w:r><w:t>Senior Backend Engineer with 5+ years building FastAPI microservices and PostgreSQL databases.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>PROFESSIONAL SUMMARY &amp; EXPERIENCE: Senior Backend Engineer (2020 - Present) with 5+ years building FastAPI microservices and PostgreSQL databases.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>TECHNICAL SKILLS &amp; EDUCATION: B.Tech Computer Science | Python, FastAPI, PostgreSQL, Docker, Kubernetes</w:t></w:r></w:p>
     <w:tbl>
       <w:tr>
         <w:tc><w:p><w:r><w:t>Python</w:t></w:r></w:p></w:tc>
@@ -397,14 +398,15 @@ class TestResumeAnalyzerBackend(unittest.TestCase):
         self.assertEqual(r_cover.status_code, 422)
         self.assertEqual(r_cover.json()["code"], "NOT_A_RESUME")
 
-        # 4. Borderline ambiguous document (e.g., has email so score=2) falls back to AI verifier when key configured
+        # 4. Borderline ambiguous document (1 section + >=25 words -> enters AI verifier)
         main.resume_check_cache._store.clear()
         with patch.object(main.PyPDF2, "PdfReader") as mock_reader_cls, patch.object(
             main, "NVIDIA_API_KEY", "test-api-key-mock"
         ), patch.object(main, "_run_llm_completion", new_callable=AsyncMock) as mock_llm:
             mock_page = unittest.mock.MagicMock()
             mock_page.extract_text.return_value = (
-                "Contact jane@example.com for Q4 roadmap planning notes and weekly team meeting agenda."
+                "SUMMARY: Internal product roadmap planning notes and quarterly cloud architecture meeting agenda "
+                "prepared with contact jane@example.com covering team vendor milestones and sprint timelines."
             )
             mock_reader = unittest.mock.MagicMock()
             mock_reader.is_encrypted = False
@@ -420,6 +422,62 @@ class TestResumeAnalyzerBackend(unittest.TestCase):
             self.assertEqual(r_border.status_code, 422)
             self.assertEqual(r_border.json()["code"], "NOT_A_RESUME")
             mock_llm.assert_awaited_once()
+
+        # 5. College minor project report (even with email+phone+college) must be rejected cleanly
+        report_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>MINOR PROJECT REPORT: SMART TRAFFIC MANAGEMENT SYSTEM. Submitted by: Rahul Kumar (Enrollment No: 0123CS221045), Department of Computer Science.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>ABSTRACT: Chapter 1 Introduction. Acknowledgement and Literature Review. Contact: rahul@college.edu, +91 9876543210.</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        report_bytes = _build_docx_bytes(report_xml)
+        r_rep = self.client.post(
+            "/api/analyze",
+            files={"file": ("project_report.docx", report_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+            data={"job_description": "Seeking senior backend engineer with Python and FastAPI experience."},
+        )
+        self.assertEqual(r_rep.status_code, 422)
+        self.assertEqual(r_rep.json()["code"], "NOT_A_RESUME")
+
+    def test_keyword_grounding_and_score_calibration(self):
+        # String percentages/ratios must parse without falling back to 65
+        self.assertEqual(main._clamp_score("78%", 65), 78)
+        self.assertEqual(main._clamp_score("84/100", 65), 84)
+
+        # Hallucinated matched keywords & false missing keywords must be stripped/reconciled
+        raw_res = {
+            "ats_score": 45,
+            "score_breakdown": {
+                "keyword_match": 10,
+                "experience_relevance": 15,
+                "skills_alignment": 10,
+                "formatting_impact": 60,
+            },
+            "matched_keywords": ["Pharmacology", "Drug Dispensing"],
+            "missing_keywords": ["Python", "FastAPI", "Clinical Audits"],
+        }
+        wrong_resume = "EXPERIENCE: Pharmacist at Apollo. Managed Drug Dispensing, Pharmacology, and Clinical Audits."
+        jd = "Hiring Backend Engineer skilled in Python, FastAPI, PostgreSQL, and Docker."
+        calibrated = main.ground_and_calibrate_analysis(raw_res, wrong_resume, jd)
+        self.assertEqual(calibrated["matched_keywords"], [])
+        self.assertNotIn("Clinical Audits", calibrated["missing_keywords"])
+        self.assertIn("Python", calibrated["missing_keywords"])
+        self.assertLessEqual(calibrated["ats_score"], 25)
+
+        # Prompt-level is_valid_resume=false check raises 422 and refunds quota
+        main.analysis_cache._store.clear()
+        docx_bytes = _build_docx_bytes(SAMPLE_DOCX_XML, SAMPLE_HEADER_XML)
+        with patch.object(main, "_run_llm_completion", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = json.dumps({"is_valid_resume": False, "non_resume_reason": "technical whitepaper"})
+            res = self.client.post(
+                "/api/analyze",
+                files={"file": ("whitepaper.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+                data={"job_description": "Seeking senior backend engineer with Python and FastAPI experience."},
+            )
+            self.assertEqual(res.status_code, 422)
+            self.assertEqual(res.json()["code"], "NOT_A_RESUME")
+        self.assertEqual(sum(len(v) for v in main.rate_limiter.requests.values()), 0)
 
 
 if __name__ == "__main__":
