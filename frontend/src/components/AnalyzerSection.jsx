@@ -13,6 +13,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { motion as Motion, AnimatePresence } from 'framer-motion';
+import { MAX_COMPARE_UPLOAD_BYTES, MAX_SINGLE_UPLOAD_BYTES } from '../utils/validators';
 
 const SAMPLE_JOB_DESCRIPTION = `We are seeking a Senior Full-Stack Engineer to build scalable, low-latency SaaS products.
 
@@ -38,7 +39,7 @@ const DropzoneSlot = ({ label, badgeNum, file, onSelectFile, onClearFile, isLoad
       setSlotError('');
 
       if (rejectedFiles.length > 0) {
-        setSlotError('Please upload a valid PDF or DOCX file (max 5MB).');
+        setSlotError('Please upload a valid PDF or DOCX file (max 4MB).');
         return;
       }
 
@@ -48,8 +49,8 @@ const DropzoneSlot = ({ label, badgeNum, file, onSelectFile, onClearFile, isLoad
           setSlotError('Uploaded file cannot be empty.');
           return;
         }
-        if (uploadedFile.size > 5 * 1024 * 1024) {
-          setSlotError('File size must be 5MB or less.');
+        if (uploadedFile.size > MAX_SINGLE_UPLOAD_BYTES) {
+          setSlotError('File size must be 4MB or less.');
           return;
         }
         onSelectFile(uploadedFile);
@@ -65,7 +66,7 @@ const DropzoneSlot = ({ label, badgeNum, file, onSelectFile, onClearFile, isLoad
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
     },
     multiple: false,
-    maxSize: 5 * 1024 * 1024,
+    maxSize: MAX_SINGLE_UPLOAD_BYTES,
   });
 
   const fileExt = file?.name?.split('.').pop()?.toUpperCase() || 'FILE';
@@ -134,7 +135,7 @@ const DropzoneSlot = ({ label, badgeNum, file, onSelectFile, onClearFile, isLoad
             </div>
             {!compact && (
               <span className="px-3 py-1 bg-white border border-slate-200 text-xs font-medium text-slate-500 rounded-full">
-                Max Size: 5MB • PDF & DOCX
+                Max Size: 4MB • PDF & DOCX
               </span>
             )}
           </Motion.div>
@@ -219,9 +220,11 @@ const AnalyzerSection = ({ onAnalyze, onCompare, isLoading, mode = 'single', onM
   const charCount = trimmedJd.length;
   const wordCount = trimmedJd ? trimmedJd.split(/\s+/).length : 0;
 
-  // Aligned strictly with backend (min 20, max 10000)
+  // Aligned strictly with backend (min 20, max 10000) & combined 4MB compare upload limit
   const jdValid = charCount >= 20 && charCount <= 10000;
-  const filesReady = isCompare ? Boolean(file && fileB) : Boolean(file);
+  const combinedCompareSize = (file?.size ?? 0) + (fileB?.size ?? 0);
+  const compareSizeExceeded = isCompare && file && fileB && combinedCompareSize > MAX_COMPARE_UPLOAD_BYTES;
+  const filesReady = isCompare ? Boolean(file && fileB && !compareSizeExceeded) : Boolean(file);
   const canSubmit = filesReady && jdValid && !isLoading;
 
   // Progress bar targeting 120 words for rich analysis quality
@@ -300,6 +303,13 @@ const AnalyzerSection = ({ onAnalyze, onCompare, isLoading, mode = 'single', onM
           isLoading={isLoading}
           compact={true}
         />
+      )}
+
+      {compareSizeExceeded && (
+        <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-100 rounded-xl text-red-600 text-xs font-medium">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+          <span>Combined size of both resumes must be 4MB or less for A/B comparison.</span>
+        </div>
       )}
 
       {/* Job Description Input */}

@@ -1,13 +1,15 @@
 import axios from 'axios';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
+  MAX_COMPARE_UPLOAD_BYTES,
   extractZodMessage,
   fileValidationSchema,
   jobDescriptionSchema,
   renameResumeSchema,
 } from '../utils/validators';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+// Default to same-origin /api (handled by Vercel rewrites in prod & Vite proxy locally)
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 // -----------------------------------------------------------------------------
 // Centralized Axios Client Configuration
@@ -206,6 +208,13 @@ export const api = {
     validateAnalyzeInputs(fileA, jobDescription);
     validateAnalyzeInputs(fileB, jobDescription);
 
+    if ((fileA?.size ?? 0) + (fileB?.size ?? 0) > MAX_COMPARE_UPLOAD_BYTES) {
+      throw {
+        error: 'Combined size of both resumes must be 4MB or less.',
+        code: 'VALIDATION_ERROR',
+      };
+    }
+
     const formData = new FormData();
     formData.append('file_a', fileA);
     formData.append('file_b', fileB);
@@ -399,7 +408,7 @@ export const api = {
    * Permanent account and all data deletion via backend server route
    */
   async deleteUserAccount() {
-    const response = await apiClient.delete('/api/account');
+    const response = await apiClient.delete('/account');
     await supabase.auth.signOut({ scope: 'local' });
     return response.data;
   },

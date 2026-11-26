@@ -14,7 +14,7 @@ from typing import Any, Optional
 import httpx
 import PyPDF2
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from mangum import Mangum
@@ -58,9 +58,10 @@ ALLOWED_ORIGINS = [origin.strip() for origin in ALLOWED_ORIGINS_RAW.split(",") i
 if not NVIDIA_API_KEY:
     print("WARNING: NVIDIA_API_KEY is not configured. Update backend/.env before running analysis.")
 
-# Bounded Limits & Cache Config
-MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 Megabytes
-MAX_REQUEST_BODY_SIZE = 12 * 1024 * 1024  # Allows dual-file /compare (2 x 5MB + multipart overhead)
+# Bounded Limits & Cache Config (aligned with Vercel 4.5MB serverless body ceiling)
+MAX_FILE_SIZE = 4 * 1024 * 1024  # 4 Megabytes per resume
+MAX_COMPARE_COMBINED_SIZE = 4 * 1024 * 1024  # 4 Megabytes combined across file_a + file_b
+MAX_REQUEST_BODY_SIZE = 5 * 1024 * 1024  # Allows 4MB upload payload + form/multipart overhead
 MAX_PDF_PAGES = 30
 MAX_DOCX_SINGLE_XML_BYTES = 20 * 1024 * 1024
 MAX_DOCX_TOTAL_XML_BYTES = 25 * 1024 * 1024
@@ -1077,12 +1078,16 @@ def _validate_jd(job_description: str) -> str:
     return clean_jd
 
 
+api_router = APIRouter()
+
+
 @app.get("/")
+@app.get("/api")
 async def root() -> dict[str, str]:
     return {"message": "AI Resume Analyzer API v3.0.1 with Auth & Protection is running."}
 
 
-@app.get("/health")
+@api_router.get("/health")
 async def health() -> dict[str, Any]:
     return {
         "status": "ok",
@@ -1094,7 +1099,7 @@ async def health() -> dict[str, Any]:
     }
 
 
-@app.post("/analyze")
+@api_router.post("/analyze")
 async def analyze_resume(
     request: Request,
     file: UploadFile = File(...),
@@ -1135,7 +1140,7 @@ async def analyze_resume(
     }
 
 
-@app.post("/generate-cover-letter")
+@api_router.post("/generate-cover-letter")
 async def generate_cover_letter(
     request: Request,
     file: UploadFile = File(...),
@@ -1169,7 +1174,7 @@ async def generate_cover_letter(
         raise
 
 
-@app.post("/compare")
+@api_router.post("/compare")
 async def compare_resumes(
     request: Request,
     file_a: UploadFile = File(...),
@@ -1184,6 +1189,14 @@ async def compare_resumes(
         raise HTTPException(
             status_code=400,
             detail={"error": "Both resume files must be non-empty.", "code": "EMPTY_FILE"},
+        )
+    if len(bytes_a) + len(bytes_b) > MAX_COMPARE_COMBINED_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "Combined size of both resumes exceeds the 4MB limit.",
+                "code": "FILE_TOO_LARGE",
+            },
         )
 
     name_a = sanitize_filename(file_a.filename or "resume_a.pdf")
@@ -1226,7 +1239,7 @@ async def compare_resumes(
     }
 
 
-@app.delete("/api/account")
+@api_router.delete("/account")
 async def delete_user_account(
     authorization: Optional[str] = Header(None),
     user: dict[str, Any] = Depends(get_current_user_required),
@@ -1309,6 +1322,11 @@ async def delete_user_account(
         "message": "Account and all associated files and data permanently deleted.",
         "code": "ACCOUNT_DELETED",
     }
+
+
+# Expose every API route under both root (/) and /api so Vercel single-project routing & local uvicorn both work
+app.include_router(api_router)
+app.include_router(api_router, prefix="/api")
 
 
 handler = Mangum(app, lifespan="off")

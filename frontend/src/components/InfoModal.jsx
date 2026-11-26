@@ -18,14 +18,14 @@ const CONTENT = {
     body: [
       'ResumeAI provides AI-assisted resume scoring, keyword alignment insights, and cover letter drafting for informational career preparation purposes.',
       'Please review all AI-generated bullet rewrites and cover letters carefully before submitting applications to ensure factual accuracy regarding your experience.',
-      'Service usage is subject to fair-use rate limits (5 analyses/hour for guests; 30 analyses/hour for authenticated accounts) and a 5MB maximum file limit (PDF or DOCX).',
+      'Service usage is subject to fair-use rate limits (15 analyses/hour for guests; 60 analyses/hour for authenticated accounts) and a 4MB maximum upload limit (PDF or DOCX).',
     ],
   },
   contact: {
     icon: <Mail className="w-5 h-5 text-indigo" />,
     title: 'Support & Feedback',
     body: [
-      'Having trouble parsing a PDF or DOCX resume? Make sure your file is under 5MB, not password-protected, and contains selectable text rather than scanned images.',
+      'Having trouble parsing a PDF or DOCX resume? Make sure your file is 4MB or less, not password-protected, and contains selectable text rather than scanned images.',
       'For best ATS accuracy, paste the full target job description including required skills, years of experience, and role responsibilities.',
       'Need to manage your stored data or delete your account? Sign in and visit your Dashboard anytime.',
     ],

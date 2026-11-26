@@ -93,7 +93,7 @@ const LandingPage = ({ onStartAnalyzing }) => {
       number: '01',
       title: 'Upload Resume',
       description:
-        'Drag and drop your PDF or DOCX resume (up to 5MB) with full table and header extraction.',
+        'Drag and drop your PDF or DOCX resume (up to 4MB) with full table and header extraction.',
     },
     {
       number: '02',

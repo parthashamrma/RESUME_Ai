@@ -48,11 +48,14 @@ export const renameResumeSchema = z.object({
     .refine((val) => !/^\.+$/.test(val), 'File name cannot consist only of dots.'),
 });
 
+export const MAX_SINGLE_UPLOAD_BYTES = 4 * 1024 * 1024;
+export const MAX_COMPARE_UPLOAD_BYTES = 4 * 1024 * 1024;
+
 export const fileValidationSchema = z.object({
   size: z
     .number()
     .min(1, 'Uploaded file cannot be empty.')
-    .max(5 * 1024 * 1024, 'File size must be 5MB or less.'),
+    .max(MAX_SINGLE_UPLOAD_BYTES, 'File size must be 4MB or less.'),
   name: z.string().regex(/\.(pdf|docx)$/i, 'Only PDF and DOCX files are supported.'),
   type: z.string().optional(),
 });

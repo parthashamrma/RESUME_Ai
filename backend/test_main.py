@@ -315,6 +315,30 @@ class TestResumeAnalyzerBackend(unittest.TestCase):
             self.assertIsNone(rejected)
             self.assertEqual(mock_http.get.await_count, 1)
 
+    def test_vercel_api_entrypoint_and_dual_routes(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from api.index import app as vercel_app
+
+        vercel_client = TestClient(vercel_app)
+        self.assertEqual(vercel_client.get("/api/health").status_code, 200)
+        self.assertEqual(vercel_client.delete("/api/account").status_code, 401)
+        self.assertEqual(vercel_client.delete("/account").status_code, 401)
+
+    def test_compare_combined_upload_limit_enforced(self):
+        oversize = b"%PDF-1.4\n" + b"A" * (2 * 1024 * 1024 + 512 * 1024)
+        res = self.client.post(
+            "/api/compare",
+            files=[
+                ("file_a", ("a.pdf", oversize, "application/pdf")),
+                ("file_b", ("b.pdf", oversize, "application/pdf")),
+            ],
+            data={"job_description": "Seeking senior backend engineer with Python FastAPI experience."},
+        )
+        self.assertEqual(res.status_code, 413)
+        self.assertEqual(res.json()["code"], "FILE_TOO_LARGE")
+
 
 if __name__ == "__main__":
     unittest.main()

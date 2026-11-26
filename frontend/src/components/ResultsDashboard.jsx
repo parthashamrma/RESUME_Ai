@@ -627,7 +627,7 @@ const ResultsDashboard = ({
             <div>
               <p className="text-xs font-bold text-amber-900">Guest Mode (In-Memory Only)</p>
               <p className="text-xs text-amber-700 font-medium">
-                Log in to save resumes, track score trends, and unlock 30 scans/hour.
+                Log in to save resumes, track score trends, and unlock 60 scans/hour.
               </p>
             </div>
           </div>

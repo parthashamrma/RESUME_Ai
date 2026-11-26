@@ -1,17 +1,17 @@
 # AI Resume Analyzer & ATS Scorer (v3.0.1)
 
-A full-stack AI-powered **Applicant Tracking System (ATS) resume analyzer, A/B comparison suite, cover letter generator, and private resume vault** built with React 19, FastAPI, Supabase Auth/Storage, and OpenAI-compatible NVIDIA NIM models.
+A full-stack AI-powered **Applicant Tracking System (ATS) resume analyzer, A/B comparison suite, cover letter generator, and private resume vault** built with React 19, FastAPI, Supabase Auth/Storage, and OpenAI-compatible NVIDIA NIM models — configured for **single-project deployment on Vercel** (frontend SPA + `/api/*` Python serverless backend on one domain).
 
 ---
 
 ## Key Features
 
 ### Resume Analysis & Optimization (`/analyzer`)
-- **Single & A/B Comparison Modes:** Evaluate one resume (`PDF` or `DOCX`) against a job description, or compare **two resume drafts side-by-side** (`POST /compare`) to see the winner and `score_delta`.
+- **Single & A/B Comparison Modes:** Evaluate one resume (`PDF` or `DOCX`, up to `4MB`) against a job description, or compare **two resume drafts side-by-side** (`POST /api/compare`, combined `4MB` cap) to see the winner and `score_delta`.
 - **ATS Scorecard & Breakdown:** Overall `0–100` match score with dynamic color themes, category scores (**Keyword Match**, **Experience Relevance**, **Skills Alignment**, **Formatting & Impact**), matched vs. missing clickable-to-copy keywords, strengths, and actionable recommendations.
 - **Deterministic Formatting & Contact Audit (`ats_checks`):** Server-side verification of email, phone, portfolio/GitHub/LinkedIn links, word count, estimated page count, quantified metric count, and core resume sections without relying solely on LLM guesses.
 - **Bullet Rewrites & Interview Prep Tabs:** Role-specific before/after bullet rewrite suggestions and tailored technical/behavioral interview questions derived from resume gaps.
-- **Cover Letter AI (`POST /generate-cover-letter`):** Generates ready-to-send tailored cover letters with subject lines in `professional`, `enthusiastic`, or `concise` tones.
+- **Cover Letter AI (`POST /api/generate-cover-letter`):** Generates ready-to-send tailored cover letters with subject lines in `professional`, `enthusiastic`, or `concise` tones.
 - **PDF Scorecard Export:** Client-side color-coded A4 PDF scorecard export built with `jsPDF`.
 
 ### Authentication & Private Resume Vault (Supabase)
@@ -28,7 +28,7 @@ A full-stack AI-powered **Applicant Tracking System (ATS) resume analyzer, A/B c
 
 - **Secrets Isolation:** `.env` files (`.env`, `frontend/.env`, `backend/.env`, `.env.*`), keys/certificates (`*.pem`, `*.key`, etc.), dependencies (`node_modules/`), virtual environments, and build outputs are excluded by `.gitignore`. Only sanitized `.env.example` templates are committed.
 - **Strict File & Payload Validation:**
-  - `12MB` request body limit middleware (`413 FILE_TOO_LARGE`) and `5MB` chunked upload reader.
+  - `5MB` request body limit middleware and `4MB` chunked upload reader (`4MB` combined cap on `/compare`) aligned safely inside Vercel's `4.5MB` serverless payload limit.
   - PDF magic-byte validation (`%PDF` within first 1024 bytes for UTF-8 BOM safety), encrypted PDF rejection, legacy `.doc` rejection (`415 LEGACY_DOC_UNSUPPORTED`), and DOCX ZIP-bomb / XML size guards with full table & header/footer extraction.
 - **Non-Blocking Async AI Pipeline with Fallback:** `AsyncOpenAI` + `httpx.AsyncClient` with `max_retries=0`, 28s per-model timeout, automatic fallback model rotation (`FALLBACK_MODELS`), degraded-model deferral (`DEGRADED_NIM_MODELS`), bounded SHA-256 `BoundedLRUCache` (500 entries, deep-copy isolation), and quota refund on upstream `5xx` errors.
 - **Auth & Row-Level Security:** Short-lived hashed `token_cache` (SHA-256 keys, bounded to 1,000 entries), HTTP security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`), and PostgreSQL/Storage RLS policies scoping every record and file to `auth.uid() = user_id`.
@@ -41,6 +41,7 @@ A full-stack AI-powered **Applicant Tracking System (ATS) resume analyzer, A/B c
 | --- | --- |
 | **Frontend** | React 19, Vite 8, React Router v7, Tailwind CSS v4, Framer Motion, Recharts v3, Zod v4, Axios, jsPDF, Lucide React |
 | **Backend** | Python 3.10+, FastAPI, Uvicorn, OpenAI Async SDK, `httpx`, `PyPDF2`, `python-dotenv`, `Mangum` |
+| **Hosting** | Single-project **Vercel** (`frontend/dist` static SPA + `api/index.py` Python ASGI function) |
 | **Auth & Storage** | Supabase Auth, PostgreSQL (RLS + 10-resume quota trigger), Supabase Private Storage (`resumes` bucket) |
 | **AI Provider** | NVIDIA NIM (`poolside/laguna-xs-2.1`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, or any OpenAI-compatible API) |
 
@@ -50,8 +51,10 @@ A full-stack AI-powered **Applicant Tracking System (ATS) resume analyzer, A/B c
 
 ```text
 Ai resume analyzer/
+├── api/
+│   └── index.py                 # Vercel Python entrypoint exporting FastAPI `app`
 ├── backend/
-│   ├── main.py                  # FastAPI server, parsers, rate limiter, AI pipeline, /api/account
+│   ├── main.py                  # FastAPI server, parsers, rate limiter, AI pipeline, dual routes (/ & /api)
 │   ├── test_main.py             # Unit tests (unittest + mocked LLM/auth/PDF checks)
 │   ├── requirements.txt
 │   └── .env.example             # Backend environment template (no real keys)
@@ -61,9 +64,10 @@ Ai resume analyzer/
 │   │   ├── context/             # AuthContext, useAuth, ToastContext, useToast
 │   │   ├── lib/                 # Supabase client setup
 │   │   ├── pages/               # Login, Signup, ForgotPassword, ResetPassword, Dashboard, MyResumes
-│   │   ├── services/            # Axios client + normalized error handling + Supabase storage helpers
+│   │   ├── services/            # Axios client (defaults to /api) + Supabase storage helpers
 │   │   └── utils/               # Zod v4 schemas & helpers
 │   ├── eslint.config.js
+│   ├── vite.config.js           # Proxies /api -> http://127.0.0.1:8000 during local dev
 │   ├── package.json
 │   └── .env.example             # Frontend environment template (no real keys)
 ├── supabase/
@@ -71,9 +75,34 @@ Ai resume analyzer/
 │       └── 20261030_init_auth_resumes.sql   # DB table, RLS policies, 10-resume limit trigger, storage bucket policies
 ├── .gitignore
 ├── package.json                 # Root concurrently scripts (dev, start, install:all)
+├── requirements.txt             # Root Python requirements for Vercel Python builder
 ├── run_app.bat                  # Windows two-terminal launcher
-└── vercel.json                  # Serverless FastAPI deployment config
+└── vercel.json                  # Single-project Vercel build (frontend/dist), Python function (api/index.py) & SPA/API rewrites
 ```
+
+---
+
+## Single-Project Deployment on Vercel (Recommended)
+
+This repository is pre-configured via [`vercel.json`](vercel.json) and [`api/index.py`](api/index.py) so you only need **one Vercel project** on a single domain (no separate backend host or cross-origin CORS setup required):
+
+1. Import your GitHub repo (`main` branch) into **Vercel** with the **Root Directory** left as `.` (repository root).
+2. Add these **Environment Variables** in Vercel Project Settings:
+   - `NVIDIA_BASE_URL` = `https://integrate.api.nvidia.com/v1`
+   - `NVIDIA_API_KEY` = *(your NVIDIA API key)*
+   - `NVIDIA_MODEL` = `poolside/laguna-xs-2.1`
+   - `FAST_MODEL` = `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`
+   - `SUPABASE_URL` = *(your Supabase Project URL)*
+   - `SUPABASE_ANON_KEY` = *(your Supabase anon key)*
+   - `SUPABASE_SERVICE_ROLE_KEY` = *(your Supabase service role key)*
+   - `VITE_API_BASE_URL` = `/api` *(optional — defaults to `/api` automatically)*
+   - `VITE_SUPABASE_URL` = *(same Supabase Project URL)*
+   - `VITE_SUPABASE_ANON_KEY` = *(same Supabase anon key)*
+   - `ALLOWED_ORIGINS` = `https://<your-app>.vercel.app`
+3. Deploy! Vercel builds `frontend/dist`, deploys `api/index.py` with `maxDuration: 60`, routes `/api/*` to FastAPI, and serves the React SPA for all other routes.
+4. Update **Supabase Dashboard -> Authentication -> URL Configuration**:
+   - **Site URL:** `https://<your-app>.vercel.app`
+   - **Redirect URLs:** `https://<your-app>.vercel.app/**`
 
 ---
 
@@ -100,55 +129,46 @@ Copy both templates to local `.env` files (never commit `.env` files):
 ```bash
 cp backend/.env.example backend/.env
 ```
-Fill in:
-- `NVIDIA_BASE_URL` (default: `https://integrate.api.nvidia.com/v1`)
-- `NVIDIA_API_KEY`
-- `NVIDIA_MODEL` (default: `poolside/laguna-xs-2.1`)
-- `FAST_MODEL` (default: `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`)
-- `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
-- `ALLOWED_ORIGINS` (comma-separated frontend URLs)
+Fill in `NVIDIA_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `ALLOWED_ORIGINS`.
 
 **Frontend (`frontend/.env`):**
 ```bash
 cp frontend/.env.example frontend/.env
 ```
-Fill in:
-- `VITE_API_BASE_URL=http://localhost:8000`
-- `VITE_SUPABASE_URL`
-- `VITE_SUPABASE_ANON_KEY`
+Fill in `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and keep `VITE_API_BASE_URL=/api` (Vite's dev server automatically proxies `/api` to `http://127.0.0.1:8000`).
 
 ### 4. Configure Supabase Database, Storage & Auth
-1. Run the SQL migration [`supabase/migrations/20261030_init_auth_resumes.sql`](supabase/migrations/20261030_init_auth_resumes.sql) in the **Supabase SQL Editor**. This creates `public.resumes`, the `10`-resume quota trigger, the private `resumes` storage bucket, and user-scoped RLS policies.
-2. Under **Authentication -> URL Configuration**, add your local/production redirect URLs (for example `http://localhost:5173/dashboard` and `http://localhost:5173/reset-password`).
-3. *(Optional)* To enable **Continue with Google**, turn on **Authentication -> Providers -> Google** in Supabase with your Google OAuth Client ID and Client Secret. When disabled, the UI displays a **Not Enabled** badge and keeps users safely on the sign-in form.
+1. Run [`supabase/migrations/20261030_init_auth_resumes.sql`](supabase/migrations/20261030_init_auth_resumes.sql) in the **Supabase SQL Editor** to create `public.resumes`, the `10`-resume limit trigger, the private `resumes` bucket, and user-scoped RLS policies.
+2. Add `http://localhost:5173/dashboard` and `http://localhost:5173/reset-password` under **Authentication -> URL Configuration**.
+3. *(Optional)* To enable **Continue with Google**, enable **Authentication -> Providers -> Google** in Supabase with your Google OAuth Client ID and Client Secret.
 
-### 5. Run the App
-Start both Vite frontend (`http://localhost:5173`) and FastAPI backend (`http://localhost:8000`) together:
+### 5. Run Locally
 ```bash
 npm run dev
 ```
 *(Or on Windows, double-click `run_app.bat`.)*
-
-FastAPI interactive docs are available at `http://localhost:8000/docs`.
+- App URL: `http://localhost:5173`
+- Backend Swagger UI: `http://localhost:8000/docs`
 
 ---
 
 ## API Reference
 
+All backend routes are mounted at both `/<route>` and `/api/<route>`:
+
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
-| `GET /` | Public | Basic API health banner |
-| `GET /health` | Public | Configured models, provider/Supabase status, and cache count |
-| `POST /analyze` | Optional Bearer JWT | Analyze single `PDF`/`DOCX` resume vs. `job_description` |
-| `POST /generate-cover-letter` | Optional Bearer JWT | Generate cover letter (`professional`, `enthusiastic`, or `concise`) |
-| `POST /compare` | Optional Bearer JWT | Side-by-side comparison of `file_a` and `file_b` against one JD |
+| `GET /` & `GET /api` | Public | Basic API status banner |
+| `GET /api/health` | Public | Configured models, provider/Supabase status, and cache count |
+| `POST /api/analyze` | Optional Bearer JWT | Analyze single `PDF`/`DOCX` resume (`<= 4MB`) vs. `job_description` |
+| `POST /api/generate-cover-letter` | Optional Bearer JWT | Generate cover letter (`professional`, `enthusiastic`, or `concise`) |
+| `POST /api/compare` | Optional Bearer JWT | Side-by-side comparison of `file_a` and `file_b` (`<= 4MB` combined) |
 | `DELETE /api/account` | Required Bearer JWT | Permanently purge storage files, DB records, and Auth account |
 
 ---
 
 ## Verification & Tests
 
-Run frontend linting, production build check, and backend unit tests:
 ```bash
 npm --prefix frontend run lint
 npm --prefix frontend run build

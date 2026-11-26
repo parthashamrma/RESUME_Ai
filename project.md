@@ -24,11 +24,12 @@ Signed-in users store up to 10 resumes privately with Supabase Auth, PostgreSQL 
 ### 2.2 Backend (`backend/`)
 - **Server:** FastAPI + Uvicorn (`AsyncOpenAI` + `httpx.AsyncClient` with `max_retries=0`, `28s` timeout, fallback model rotation, and degraded-model deferral)
 - **Parsers:** `PyPDF2` with BOM-safe `%PDF` header scanning & encrypted-PDF rejection; `zipfile` + `xml.etree.ElementTree` DOCX extractor supporting tables & headers/footers with ZIP-bomb guards; explicit rejection of legacy `.doc`
+- **Deployment:** Unified single-project Vercel configuration (`vercel.json` + `api/index.py` + `frontend/dist` + `/api` Vite dev proxy)
 - **Caching & Protection:**
   - `BoundedLRUCache` (max 500 entries, SHA-256 keyed, deep-copy isolation)
   - Hashed `token_cache` (max 1,000 entries) with explicit invalidation on `/api/account` deletion
   - `SlidingWindowRateLimiter` (`15/hr` guest IP, `60/hr` authenticated user ID, refunded automatically on upstream `5xx`)
-  - Request body size limit middleware (`12MB`), `5MB` chunked upload cap, and security response headers
+  - Request body size limit middleware (`5MB`), `4MB` single/combined chunked upload cap (aligned with Vercel's `4.5MB` limit), and security response headers
 
 ### 2.3 Database & Storage (`supabase/migrations/20261030_init_auth_resumes.sql`)
 - **`public.resumes`:** User-scoped RLS (`auth.uid() = user_id`) plus `enforce_resume_limit` trigger capping stored resumes at 10 per user
@@ -36,9 +37,9 @@ Signed-in users store up to 10 resumes privately with Supabase Auth, PostgreSQL 
 
 ---
 
-## 3. Request Flow (`POST /analyze`)
+## 3. Request Flow (`POST /api/analyze`)
 
-1. Frontend validates file (`<= 5MB`, PDF/DOCX) and job description (`20–10,000` chars) with Zod v4 and attaches the Supabase Bearer token if signed in.
-2. FastAPI validates request size (`<= 12MB`), reads upload chunks (`<= 5MB`), verifies binary signatures, extracts normalized text, and computes deterministic `ats_checks`.
+1. Frontend validates file (`<= 4MB`, PDF/DOCX) and job description (`20–10,000` chars) with Zod v4 and attaches the Supabase Bearer token if signed in.
+2. FastAPI validates request size (`<= 5MB`), reads upload chunks (`<= 4MB`), verifies binary signatures, extracts normalized text, and computes deterministic `ats_checks`.
 3. Rate limit is checked; SHA-256 `analysis_cache` is consulted before invoking `_run_llm_completion` with primary/fallback models.
 4. Cleaned JSON + `ats_checks` + `is_guest` metadata are returned; on any `5xx` error, the consumed rate-limit slot is refunded cleanly.
